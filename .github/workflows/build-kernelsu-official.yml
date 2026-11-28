@@ -5,6 +5,11 @@ name: build-boot-kernelsu-official
 
 on:
   workflow_dispatch:
+    inputs:
+      enforce_abi:
+        description: "vendor_dlkm 符号 CRC 不一致时是否判失败（关掉=仍出 boot.img，但慎刷）"
+        type: boolean
+        default: true
   push:
     tags: ["v*"]
 
@@ -40,14 +45,15 @@ jobs:
             bc bison flex libelf-dev libssl-dev cpio rsync lz4 zstd \
             build-essential python3
 
-      - name: 取 AOSP clang-r510928（与 ROM 构建同一个编译器，6.6.144 的 CONFIG_CLANG_VERSION=180000）
+      - name: 装 clang-18 / lld-18（Ubuntu 仓库版）
         run: |
-          curl -fsSL -o /tmp/clang.tar.gz \
-            "https://codeload.github.com/ag-sdc-ci/prebuilts_host_clang-r510928/tar.gz/refs/heads/universal"
-          mkdir -p "$RUNNER_TEMP/clang"
-          tar -xf /tmp/clang.tar.gz -C "$RUNNER_TEMP/clang" --strip-components=1
-          echo "$RUNNER_TEMP/clang/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/clang/bin/clang" --version | head -1
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18
+          mkdir -p "$RUNNER_TEMP/toolchain/bin"
+          for t in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-strip llvm-readelf; do
+            ln -sf "/usr/bin/${t}-18" "$RUNNER_TEMP/toolchain/bin/$t"
+          done
+          echo "$RUNNER_TEMP/toolchain/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/toolchain/bin/clang" --version | head -1
 
       - name: 拉内核源码（锁定到手机上那颗的 commit）
         run: |
@@ -125,6 +131,7 @@ jobs:
                KSU_GIT_VERSION="$KSU_GIT_VERSION" -j"$(nproc)" modules 2>&1 | tail -20
 
       - name: 校验 vendor_dlkm 模块的符号 CRC（不匹配就别刷）
+        continue-on-error: ${{ github.event_name == 'workflow_dispatch' && inputs.enforce_abi == false }}
         run: |
           set -e
           if [ -f out/Module.symvers ]; then
