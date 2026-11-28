@@ -8,8 +8,14 @@
 | `boot-kernelsu-official.img` | 官方 `tiann/KernelSU` **v3.3.1**（KSU_VERSION 32680） | 官方 KernelSU v3.3.1 (32680) | `c371061b…d2d6` |
 | `boot-sukisu.img` | `SukiSU-Nova/SukiSU-Nova` **v3.0.0**（内核版本 35000） | SukiSU-Nova v3.0.0 | `947ae944…ee f` |
 
-> 为什么原来装什么都显示“未安装”：Evo X 这颗内核是作者用**自己签的管理器证书**编的
-> （内核里写死的白名单是 `79e59011…21bf7`，公开管理器一律对不上）。所以只能换内核。
+> **为什么原来装什么都显示“未安装”**：Evo X 这颗内核里写死的管理器证书白名单是
+> `79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7`。
+> 这个值正好等于 `SukiSU-Nova` **v3.0.0 源码里 Kbuild 的默认值**，而且它旁边的日志标签写的是
+> `KernelSU-Next Manager signature hash` —— 也就是说这颗内核实际接受的是 **KernelSU-Next 的管理器**
+> （作者编内核时没覆盖默认值），跟公开的 SukiSU-Nova APK（`947ae944…`）、官方 KernelSU（`c371061b…`）都对不上。
+>
+> 所以「不刷机」的出路是装 KernelSU-Next 的管理器 APK；本仓库的两个变体则各自把白名单钉死成
+> 对应管理器的证书，装对应 APK 就能用。
 
 ## 内核参数（两个变体一致，关键是别让 vendor 模块挂不上）
 

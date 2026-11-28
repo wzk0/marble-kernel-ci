@@ -27,6 +27,8 @@ jobs:
       EXPECTED_MANAGER_HASH: 947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef
       KSU_REPO: https://github.com/SukiSU-Nova/SukiSU-Nova
       KSU_REF: v3.0.0
+      KSU_EXPECTED_HASH: 947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef
+      KSU_EXPECTED_SIZE: "0x35c"      # 公开 SukiSU-Nova v3.0.0 APK 的证书 DER 长度
       LOCAL_COUNT: "4004"              # 30000 + 4004 + 996 = 35000，和 Nova v3.0.0 管理器的 versionCode 对齐
       VARIANT: sukisu
 
@@ -62,8 +64,9 @@ jobs:
         run: |
           cat > kernel/scripts/setlocalversion <<'EOF2'
           #!/bin/sh
-          # 固定为原厂内核的版本串，保证 vendor_dlkm 模块 vermagic 一致
-          printf '%s' "-android15-8-g413698a8f9b5-4k"
+          # 这颗内核的 Makefile 是 filechk_kernel.release = scripts/setlocalversion，
+          # 也就是版本串完全由这个脚本输出，必须连 6.6.144 一起给。
+          printf '%s' "6.6.144-android15-8-g413698a8f9b5-4k"
           EOF2
           chmod +x kernel/scripts/setlocalversion
           cat kernel/scripts/setlocalversion
@@ -84,14 +87,14 @@ jobs:
           mkdir -p out
           cp configs/marble-evo-12.4.config out/.config
           make -C kernel O="$PWD/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
-               LOCAL_COUNT="$LOCAL_COUNT" olddefconfig
+               LOCAL_COUNT="$LOCAL_COUNT" KSU_EXPECTED_HASH="$KSU_EXPECTED_HASH" KSU_EXPECTED_SIZE="$KSU_EXPECTED_SIZE" olddefconfig
           grep -E '^CONFIG_KSU|^CONFIG_LOCALVERSION=|^CONFIG_TRIM_UNUSED_KSYMS' out/.config || true
 
       - name: 编译 Image
         run: |
           make -C kernel O="$PWD/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
-               LOCAL_COUNT="$LOCAL_COUNT" -j"$(nproc)" Image 2>&1 | tee build.log
-          grep -E 'version:|signature hash|KernelSU' build.log | tail -5
+               LOCAL_COUNT="$LOCAL_COUNT" KSU_EXPECTED_HASH="$KSU_EXPECTED_HASH" KSU_EXPECTED_SIZE="$KSU_EXPECTED_SIZE" -j"$(nproc)" Image 2>&1 | tee build.log
+          grep -E 'version:|signature hash|Manager package name' build.log | tail -5
 
       - name: 校验（版本串 / KSU 开关 / 签名白名单）
         run: |
@@ -113,7 +116,7 @@ jobs:
         continue-on-error: true
         run: |
           make -C kernel O="$PWD/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
-               LOCAL_COUNT="$LOCAL_COUNT" -j"$(nproc)" modules 2>&1 | tail -20
+               LOCAL_COUNT="$LOCAL_COUNT" KSU_EXPECTED_HASH="$KSU_EXPECTED_HASH" KSU_EXPECTED_SIZE="$KSU_EXPECTED_SIZE" -j"$(nproc)" modules 2>&1 | tail -20
 
       - name: 校验 vendor_dlkm 模块的符号 CRC（不匹配就别刷）
         run: |

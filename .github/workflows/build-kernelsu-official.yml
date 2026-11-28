@@ -62,8 +62,9 @@ jobs:
         run: |
           cat > kernel/scripts/setlocalversion <<'EOF2'
           #!/bin/sh
-          # 固定为原厂内核的版本串，保证 vendor_dlkm 模块 vermagic 一致
-          printf '%s' "-android15-8-g413698a8f9b5-4k"
+          # 这颗内核的 Makefile 是 filechk_kernel.release = scripts/setlocalversion，
+          # 也就是版本串完全由这个脚本输出，必须连 6.6.144 一起给。
+          printf '%s' "6.6.144-android15-8-g413698a8f9b5-4k"
           EOF2
           chmod +x kernel/scripts/setlocalversion
           cat kernel/scripts/setlocalversion
