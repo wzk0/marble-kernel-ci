@@ -90,11 +90,29 @@ jobs:
           echo "UTS_RELEASE = $REL"
           [ "$REL" = "$EXPECTED_RELEASE" ] || { echo "::error::版本串不是预期值，vendor 模块的 vermagic 会对不上"; exit 1; }
           grep -q '^CONFIG_KSU=y' out/.config
+          VM=$(grep '^vermagic ' verify/vendor-crcs.txt | cut -d' ' -f2-)
+          strings -a out/arch/arm64/boot/Image | grep -qF "$VM" || { echo "::error::内核 vermagic 与 vendor 模块不一致: 期望 $VM"; exit 1; }
+          echo "vermagic OK: $VM"
           IMG=out/arch/arm64/boot/Image
           N=$(strings -a "$IMG" | grep -c "^$EXPECTED_MANAGER_HASH$" || true)
           echo "白名单哈希命中: $N 处"
           [ "$N" = "1" ] || { echo "::error::内置的管理器签名白名单不是公开 SukiSU 的那张证书"; exit 1; }
           strings -a "$IMG" | grep -m1 -o 'welcome to KernelSU version [0-9]*' || true
+
+      - name: 编 modules（只为了拿到 Module.symvers 做 ABI 比对）
+        continue-on-error: true
+        run: |
+          make -C kernel O="$PWD/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+               LOCAL_COUNT="$LOCAL_COUNT" -j"$(nproc)" modules 2>&1 | tail -20
+
+      - name: 校验 vendor_dlkm 模块的符号 CRC（不匹配就别刷）
+        run: |
+          set -e
+          if [ -f out/Module.symvers ]; then
+            python3 scripts/check_abi.py out/Module.symvers verify/vendor-crcs.txt
+          else
+            echo "::warning::没拿到 Module.symvers，跳过 ABI 比对（刷之前要留意模块是否正常）"
+          fi
 
       - name: 打包 boot.img
         run: |
@@ -103,6 +121,7 @@ jobs:
           cp out/arch/arm64/boot/Image "dist/Image-$VARIANT"
           cp out/.config "dist/config-$VARIANT.txt"
           cp build.log "dist/build-$VARIANT.log"
+          [ -f out/Module.symvers ] && cp out/Module.symvers "dist/Module.symvers-$VARIANT" || true
           (cd dist && sha256sum * > SHA256SUMS.txt)
           ls -l dist
 
