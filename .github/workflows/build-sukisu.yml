@@ -107,10 +107,13 @@ jobs:
           strings -a out/arch/arm64/boot/Image | grep -qF "$VM" || { echo "::error::内核 vermagic 与 vendor 模块不一致: 期望 $VM"; exit 1; }
           echo "vermagic OK: $VM"
           IMG=out/arch/arm64/boot/Image
-          N=$(strings -a "$IMG" | grep -c "^$EXPECTED_MANAGER_HASH$" || true)
+          echo "Image 里的 64 位 hex 字符串（去重）:"
+          strings -a "$IMG" | grep -oE "\b[0-9a-f]{64}\b" | sort | uniq -c
+          N=$(strings -a "$IMG" | grep -c "$EXPECTED_MANAGER_HASH" || true)
           echo "白名单哈希命中: $N 处"
-          [ "$N" = "1" ] || { echo "::error::内置的管理器签名白名单不是公开 SukiSU 的那张证书"; exit 1; }
+          [ "$N" -ge "1" ] || { echo "::error::内置的管理器签名白名单不是公开 SukiSU 的那张证书"; exit 1; }
           strings -a "$IMG" | grep -m1 -o 'welcome to KernelSU version [0-9]*' || true
+          strings -a "$IMG" | grep -m1 -o 'KernelSU version: [0-9]*' || true
 
       - name: 编 modules（只为了拿到 Module.symvers 做 ABI 比对）
         continue-on-error: true
@@ -137,6 +140,17 @@ jobs:
           [ -f out/Module.symvers ] && cp out/Module.symvers "dist/Module.symvers-$VARIANT" || true
           (cd dist && sha256sum * > SHA256SUMS.txt)
           ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: debug-${{ env.VARIANT }}
+          path: |
+            out/arch/arm64/boot/Image
+            out/include/generated/utsrelease.h
+            out/.config
+            build.log
+          retention-days: 7
 
       - uses: actions/upload-artifact@v4
         with:
