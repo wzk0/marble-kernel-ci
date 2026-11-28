@@ -40,14 +40,15 @@ jobs:
             bc bison flex libelf-dev libssl-dev cpio rsync lz4 zstd \
             build-essential python3
 
-      - name: 取 AOSP clang-r510928（内核元数据里 CONFIG_CLANG_VERSION=180000）
+      - name: 装 clang-18 / lld-18（Ubuntu 仓库版，避免外部下载）
         run: |
-          curl -fsSL -o /tmp/clang.tar.gz \
-            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r510928.tar.gz"
-          mkdir -p "$RUNNER_TEMP/clang"
-          tar -xf /tmp/clang.tar.gz -C "$RUNNER_TEMP/clang"
-          echo "$RUNNER_TEMP/clang/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/clang/bin/clang" --version | head -1
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18
+          mkdir -p "$RUNNER_TEMP/toolchain/bin"
+          for t in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-strip llvm-readelf; do
+            ln -sf "/usr/bin/${t}-18" "$RUNNER_TEMP/toolchain/bin/$t"
+          done
+          echo "$RUNNER_TEMP/toolchain/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/toolchain/bin/clang" --version | head -1
 
       - name: 拉内核源码（锁定到手机上那颗的 commit）
         run: |
