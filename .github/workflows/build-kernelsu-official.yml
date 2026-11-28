@@ -145,11 +145,20 @@ jobs:
           (cd dist && sha256sum * > SHA256SUMS.txt)
           ls -l dist
 
+      - name: 收集调试文件
+        if: always()
+        run: |
+          cp out/.config resolved.config 2>/dev/null || true
+          cp out/Module.symvers module.symvers.txt 2>/dev/null || true
+          ls -l resolved.config module.symvers.txt 2>/dev/null || true
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: debug-${{ env.VARIANT }}
           path: |
+            resolved.config
+            module.symvers.txt
             out/arch/arm64/boot/Image
             out/include/generated/utsrelease.h
             out/.config
