@@ -1,0 +1,133 @@
+name: build-boot-sukisu
+
+# SukiSU-Nova（v3.0.0）内置版内核
+# 产物：boot-sukisu.img，配公开的 SukiSU-Nova v3.0.0 管理器使用
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      KERNEL_REPO: https://github.com/Evolution-X-Devices/kernel_xiaomi_sm8450
+      KERNEL_BRANCH: cnb-6.6
+      KERNEL_COMMIT: 413698a8f9b5e5f70e70684d7e5c578ce63527fa
+      EXPECTED_RELEASE: 6.6.144-android15-8-g413698a8f9b5-4k
+      EXPECTED_MANAGER_HASH: 947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef
+      KSU_REPO: https://github.com/SukiSU-Nova/SukiSU-Nova
+      KSU_REF: v3.0.0
+      LOCAL_COUNT: "4004"              # 30000 + 4004 + 996 = 35000，和 Nova v3.0.0 管理器的 versionCode 对齐
+      VARIANT: sukisu
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libelf-dev libssl-dev cpio rsync lz4 zstd \
+            build-essential python3
+
+      - name: 取 AOSP clang-r510928
+        run: |
+          curl -fsSL -o /tmp/clang.tar.gz \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r510928.tar.gz"
+          mkdir -p "$RUNNER_TEMP/clang"
+          tar -xf /tmp/clang.tar.gz -C "$RUNNER_TEMP/clang"
+          echo "$RUNNER_TEMP/clang/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/clang/bin/clang" --version | head -1
+
+      - name: 拉内核源码（锁定到手机上那颗的 commit）
+        run: |
+          git clone --depth 1 --no-tags --branch "$KERNEL_BRANCH" "$KERNEL_REPO" kernel
+          cd kernel
+          git fetch --depth 1 --no-tags origin "$KERNEL_COMMIT"
+          git checkout -q FETCH_HEAD
+          echo "HEAD = $(git rev-parse HEAD)"
+
+      - name: 集成 SukiSU（in-tree，编进内核）
+        run: |
+          git clone --branch "$KSU_REF" "$KSU_REPO" kernel/KernelSU
+          cd kernel
+          # SukiSU 的 Kbuild 会去它那台已经下线的 API 取版本号，掐掉免得构建时卡住
+          sed -i 's#^RELEASE_API_BASE.*#RELEASE_API_BASE := #' KernelSU/kernel/Kbuild
+          ln -sfn ../KernelSU/kernel drivers/kernelsu
+          printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          ls -l drivers/kernelsu
+
+      - name: 配置
+        run: |
+          mkdir -p out
+          cp configs/marble-evo-12.4.config out/.config
+          make -C kernel O="$PWD/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+               LOCAL_COUNT="$LOCAL_COUNT" olddefconfig
+          grep -E '^CONFIG_KSU|^CONFIG_LOCALVERSION=|^CONFIG_TRIM_UNUSED_KSYMS' out/.config || true
+
+      - name: 编译 Image
+        run: |
+          make -C kernel O="$PWD/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+               LOCAL_COUNT="$LOCAL_COUNT" -j"$(nproc)" Image 2>&1 | tee build.log
+          grep -E 'version:|signature hash|KernelSU' build.log | tail -5
+
+      - name: 校验（版本串 / KSU 开关 / 签名白名单）
+        run: |
+          set -e
+          REL=$(sed -e 's/^#define UTS_RELEASE //' -e 's/"//g' out/include/generated/utsrelease.h)
+          echo "UTS_RELEASE = $REL"
+          [ "$REL" = "$EXPECTED_RELEASE" ] || { echo "::error::版本串不是预期值，vendor 模块的 vermagic 会对不上"; exit 1; }
+          grep -q '^CONFIG_KSU=y' out/.config
+          IMG=out/arch/arm64/boot/Image
+          N=$(strings -a "$IMG" | grep -c "^$EXPECTED_MANAGER_HASH$" || true)
+          echo "白名单哈希命中: $N 处"
+          [ "$N" = "1" ] || { echo "::error::内置的管理器签名白名单不是公开 SukiSU 的那张证书"; exit 1; }
+          strings -a "$IMG" | grep -m1 -o 'welcome to KernelSU version [0-9]*' || true
+
+      - name: 打包 boot.img
+        run: |
+          mkdir -p dist
+          python3 scripts/pack_boot.py boot/header.bin out/arch/arm64/boot/Image boot/ramdisk.lz4 "dist/boot-$VARIANT.img"
+          cp out/arch/arm64/boot/Image "dist/Image-$VARIANT"
+          cp out/.config "dist/config-$VARIANT.txt"
+          cp build.log "dist/build-$VARIANT.log"
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boot-${{ env.VARIANT }}
+          path: dist/*
+          retention-days: 14
+
+      - name: 发布到 Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          append_body: true
+          fail_on_unmatched_files: false
+          files: |
+            dist/boot-sukisu.img
+            dist/Image-sukisu
+            dist/config-sukisu.txt
+            dist/SHA256SUMS.txt
+          body: |
+            ## SukiSU-Nova（v3.0.0，内置）
+
+            - 内核：Evolution X 12.4 同源（`413698a8f9b5`），UTS `6.6.144-android15-8-g413698a8f9b5-4k`
+            - 驱动：`SukiSU-Nova/SukiSU-Nova` `v3.0.0` 编进内核（内核版本 35000）
+            - 管理器：装公开 **SukiSU-Nova v3.0.0**，签名白名单 `947ae944…ee f`
+              <https://github.com/SukiSU-Nova/SukiSU-Nova/releases/tag/v3.0.0>
+            - 刷入：`fastboot flash boot boot-sukisu.img`

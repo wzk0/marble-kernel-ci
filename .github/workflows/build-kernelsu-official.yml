@@ -1,0 +1,131 @@
+name: build-boot-kernelsu-official
+
+# 官方 KernelSU（tiann/KernelSU v3.3.1）内置版内核
+# 产物：boot-kernelsu-official.img，配官方管理器 v3.3.1 使用
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      KERNEL_REPO: https://github.com/Evolution-X-Devices/kernel_xiaomi_sm8450
+      KERNEL_BRANCH: cnb-6.6
+      KERNEL_COMMIT: 413698a8f9b5e5f70e70684d7e5c578ce63527fa
+      EXPECTED_RELEASE: 6.6.144-android15-8-g413698a8f9b5-4k
+      EXPECTED_MANAGER_HASH: c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6
+      KSU_REPO: https://github.com/tiann/KernelSU
+      KSU_REF: v3.3.1
+      KSU_GIT_VERSION: "2680"          # v3.3.1 的 commit 数 → 内核版本 30000+2680=32680，与管理器 32680 完全一致
+      VARIANT: kernelsu-official
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libelf-dev libssl-dev cpio rsync lz4 zstd \
+            build-essential python3
+
+      - name: 取 AOSP clang-r510928（内核元数据里 CONFIG_CLANG_VERSION=180000）
+        run: |
+          curl -fsSL -o /tmp/clang.tar.gz \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r510928.tar.gz"
+          mkdir -p "$RUNNER_TEMP/clang"
+          tar -xf /tmp/clang.tar.gz -C "$RUNNER_TEMP/clang"
+          echo "$RUNNER_TEMP/clang/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/clang/bin/clang" --version | head -1
+
+      - name: 拉内核源码（锁定到手机上那颗的 commit）
+        run: |
+          git clone --depth 1 --no-tags --branch "$KERNEL_BRANCH" "$KERNEL_REPO" kernel
+          cd kernel
+          git fetch --depth 1 --no-tags origin "$KERNEL_COMMIT"
+          git checkout -q FETCH_HEAD
+          echo "HEAD = $(git rev-parse HEAD)"
+
+      - name: 集成 KernelSU（in-tree，编进内核）
+        run: |
+          git clone --branch "$KSU_REF" "$KSU_REPO" kernel/KernelSU
+          cd kernel
+          ln -sfn ../KernelSU/kernel drivers/kernelsu
+          printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          ls -l drivers/kernelsu
+
+      - name: 配置
+        run: |
+          mkdir -p out
+          cp configs/marble-evo-12.4.config out/.config
+          make -C kernel O="$PWD/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+               KSU_GIT_VERSION="$KSU_GIT_VERSION" olddefconfig
+          grep -E '^CONFIG_KSU|^CONFIG_LOCALVERSION=|^CONFIG_TRIM_UNUSED_KSYMS' out/.config || true
+
+      - name: 编译 Image
+        run: |
+          make -C kernel O="$PWD/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+               KSU_GIT_VERSION="$KSU_GIT_VERSION" -j"$(nproc)" Image 2>&1 | tee build.log
+          grep -E 'KernelSU version:|Manager signature hash' build.log | tail -3
+
+      - name: 校验（版本串 / KSU 开关 / 签名白名单）
+        run: |
+          set -e
+          REL=$(sed -e 's/^#define UTS_RELEASE //' -e 's/"//g' out/include/generated/utsrelease.h)
+          echo "UTS_RELEASE = $REL"
+          [ "$REL" = "$EXPECTED_RELEASE" ] || { echo "::error::版本串不是预期值，vendor 模块的 vermagic 会对不上"; exit 1; }
+          grep -q '^CONFIG_KSU=y' out/.config
+          IMG=out/arch/arm64/boot/Image
+          N=$(strings -a "$IMG" | grep -c "^$EXPECTED_MANAGER_HASH$" || true)
+          echo "白名单哈希命中: $N 处"
+          [ "$N" = "1" ] || { echo "::error::内置的管理器签名白名单不是官方的"; exit 1; }
+          strings -a "$IMG" | grep -m1 -o 'welcome to KernelSU version [0-9]*' || true
+
+      - name: 打包 boot.img
+        run: |
+          mkdir -p dist
+          python3 scripts/pack_boot.py boot/header.bin out/arch/arm64/boot/Image boot/ramdisk.lz4 "dist/boot-$VARIANT.img"
+          cp out/arch/arm64/boot/Image "dist/Image-$VARIANT"
+          cp out/.config "dist/config-$VARIANT.txt"
+          cp build.log "dist/build-$VARIANT.log"
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boot-${{ env.VARIANT }}
+          path: dist/*
+          retention-days: 14
+
+      - name: 发布到 Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          append_body: true
+          fail_on_unmatched_files: false
+          files: |
+            dist/boot-kernelsu-official.img
+            dist/Image-kernelsu-official
+            dist/config-kernelsu-official.txt
+            dist/SHA256SUMS.txt
+          body: |
+            ## 官方 KernelSU（v3.3.1，内置）
+
+            - 内核：Evolution X 12.4 同源（`413698a8f9b5`），UTS `6.6.144-android15-8-g413698a8f9b5-4k`
+            - 驱动：官方 `tiann/KernelSU` `v3.3.1` 编进内核（KSU_VERSION 32680）
+            - 管理器：装官方 **KernelSU v3.3.1 (32680)**，签名白名单 `c371061b…d2d6`
+              <https://github.com/tiann/KernelSU/releases/tag/v3.3.1>
+            - 刷入：`fastboot flash boot boot-kernelsu-official.img`
