@@ -1,0 +1,41 @@
+name: probe-clang-urls
+
+# 一次性探针：找出 AOSP clang-r510928 的正确下载地址（CI 能连 googlesource，之前是 URL 错不是网络错）
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: 列 prebuilts/clang 仓库的 refs
+        run: |
+          curl -fsS "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+refs?format=TEXT" \
+            | base64 -d | grep -E "android1[4-7]|main" | tail -20 || true
+
+      - name: 列 kernel manifest 里 clang 的 pin
+        run: |
+          for b in android15-6.6 android15-6.6-2025-01 android15-6.6-lts; do
+            echo "== $b"
+            curl -fsS "https://android.googlesource.com/kernel/manifest/+/refs/heads/$b/default.xml?format=TEXT" \
+              | base64 -d | grep -i -A2 -B2 clang | head -20 || echo "  (no such branch)"
+          done
+
+      - name: 试各种 archive URL
+        run: |
+          try() { code=$(curl -s -o /dev/null -w '%{http_code}' -L "$1"); echo "$code  $1"; }
+          B=https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive
+          for ref in refs/heads/main refs/heads/master refs/heads/android15-release refs/heads/android14-release \
+                     refs/tags/android-15.0.0_r1 refs/tags/android-15.0.0_r29; do
+            try "$B/$ref/clang-r510928.tar.gz"
+          done
+
+      - name: 试 kernel/prebuilts 与 lfs 镜像
+        run: |
+          try() { code=$(curl -s -o /dev/null -w '%{http_code}' -L "$1"); echo "$code  $1"; }
+          try "https://android.googlesource.com/kernel/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r510928.tar.gz"
+          try "https://media.githubusercontent.com/media/ag-sdc-ci/prebuilts_host_clang-r510928/universal/bin/clang.real"
