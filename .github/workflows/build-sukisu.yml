@@ -58,6 +58,16 @@ jobs:
           git checkout -q FETCH_HEAD
           echo "HEAD = $(git rev-parse HEAD)"
 
+      - name: 固定版本串（setlocalversion 在有改动/不在 tag 上会追一个 "+"）
+        run: |
+          cat > kernel/scripts/setlocalversion <<'EOF2'
+          #!/bin/sh
+          # 固定为原厂内核的版本串，保证 vendor_dlkm 模块 vermagic 一致
+          printf '%s' "-android15-8-g413698a8f9b5-4k"
+          EOF2
+          chmod +x kernel/scripts/setlocalversion
+          cat kernel/scripts/setlocalversion
+
       - name: 集成 SukiSU（in-tree，编进内核）
         run: |
           git clone --branch "$KSU_REF" "$KSU_REPO" kernel/KernelSU
