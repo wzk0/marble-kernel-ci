@@ -14,8 +14,12 @@
 > `KernelSU-Next Manager signature hash` —— 也就是说这颗内核实际接受的是 **KernelSU-Next 的管理器**
 > （作者编内核时没覆盖默认值），跟公开的 SukiSU-Nova APK（`947ae944…`）、官方 KernelSU（`c371061b…`）都对不上。
 >
-> 所以「不刷机」的出路是装 KernelSU-Next 的管理器 APK；本仓库的两个变体则各自把白名单钉死成
-> 对应管理器的证书，装对应 APK 就能用。
+> 内核树 **自带** `drivers/kernelsu`（一份 KernelSU-Next v3.4.2 的分叉，编译日志里 tag fallback 就是 v3.4.2），
+> 用的是它自己的默认白名单 `0x3e6 / 79e59011…`。
+>
+> 所以「不刷机」的出路是装 **KernelSU-Next v3.4.2 的管理器 APK**；
+> 本仓库的两个变体则先 `rm -rf drivers/kernelsu` 把这棵自带的删掉，再换成官方 / SukiSU-Nova 的源码，
+> 并把白名单钉死成对应 APK 的证书。
 
 ## 内核参数（两个变体一致，关键是别让 vendor 模块挂不上）
 
